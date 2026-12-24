@@ -6,6 +6,7 @@
   "description": "Client-side player behaviour observation and configurable visual indicators.",
   "authors": ["Polygonys"],
   "environment": "client",
+  "mixins": ["polygonys_detect.mixins.json"],
   "entrypoints": {
     "client": [
       "dev.polygonys.detect.PolygonysDetectClient"

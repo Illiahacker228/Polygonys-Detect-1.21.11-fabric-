@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dev.polygonys.detect.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["DamageMixin", "NameTagMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

@@ -19,7 +19,7 @@ public final class PolygonysDetectConfigScreen extends Screen {
         int y = this.height / 2;
 
         this.addRenderableWidget(Button.builder(
-                Component.literal("Detection modules — coming soon"),
+                Component.literal("KillAura, Aim Assist, TriggerBot: ON"),
                 button -> {}
         ).bounds(centerX - 110, y - 18, 220, 20).build());
 
@@ -34,7 +34,7 @@ public final class PolygonysDetectConfigScreen extends Screen {
         graphics.drawCenteredString(this.font, this.title, this.width / 2, 35, 0xFFB7A0FF);
         graphics.drawCenteredString(
                 this.font,
-                Component.literal("Starter build: settings and detection are being developed."),
+                Component.literal("Scores are estimates, not proof."),
                 this.width / 2,
                 55,
                 0xFFCFCFCF
