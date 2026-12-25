@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "polygonys_detect",
   "version": "${version}",
-  "name": "Polygonys Detect",
+  "name": "PolyDetector 1.21.11 Fabric",
   "description": "Client-side player behaviour observation and configurable visual indicators.",
   "authors": ["Polygonys"],
   "environment": "client",

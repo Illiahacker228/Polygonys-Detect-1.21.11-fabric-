@@ -8,6 +8,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemUseAnimation;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -15,6 +16,7 @@ import net.minecraft.world.phys.Vec3;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -36,6 +38,11 @@ public final class Detector {
         final double[] trigger = new double[WINDOW];
         final long[] intervals = new long[6];
         int intervalCount;
+        final double[] reach = new double[WINDOW];
+        String name = "";
+        final double[] noSlow = new double[WINDOW];
+        int noSlowChecks, useTicks;
+        double useDistance;
         int hits;
         long lastHitTick = -100;
         UUID lastVictim;
@@ -66,12 +73,39 @@ public final class Detector {
             PLAYERS.computeIfAbsent(p.getUUID(), id -> new Data()).history[(int) (tick % HISTORY)] =
                     new Sample(tick, p.getEyePosition(), Vec3.directionFromRotation(p.getXRot(), yaw), yaw, p.getBoundingBox(),
                             p.isUsingItem(), p.swinging);
+            PLAYERS.get(p.getUUID()).name = p.getScoreboardName();
+            if (p != mc.player) checkNoSlow(p, PLAYERS.get(p.getUUID()));
         }
         PENDING.removeIf(hit -> {
             if (tick - hit.tick() < DELAY) return false;
             evaluate(hit);
             return true;
         });
+    }
+
+    /** Eating, drinking, blocking or drawing a bow normally slows a player down a lot. */
+    private static void checkNoSlow(Player p, Data d) {
+        ItemUseAnimation use = p.isUsingItem() ? p.getUseItem().getUseAnimation() : ItemUseAnimation.NONE;
+        boolean slows = use == ItemUseAnimation.EAT || use == ItemUseAnimation.DRINK
+                || use == ItemUseAnimation.BLOCK || use == ItemUseAnimation.BOW;
+        boolean excluded = p.isPassenger() || p.isFallFlying() || p.isInWater() || p.hurtTime > 0
+                || level.getBlockState(p.blockPosition().below()).getBlock().getFriction() > 0.61F
+                || lagging(p.getUUID());
+        Sample now = d.at(tick), before = d.at(tick - 1);
+        if (!slows || excluded || now == null || before == null) {
+            d.useTicks = 0;
+            d.useDistance = 0;
+            return;
+        }
+        d.useTicks++;
+        if (d.useTicks <= 8) return; // momentum from before the item was used
+        d.useDistance += Math.hypot(now.eye().x - before.eye().x, now.eye().z - before.eye().z);
+        if (d.useTicks == 18) {
+            d.noSlow[d.noSlowChecks++ % WINDOW] = d.useDistance / 10 > 0.18 ? 1 : 0;
+            if (d.noSlowChecks >= 3) check(p.getUUID(), d, "NoSlow", d.noSlow, d.noSlowChecks);
+            d.useTicks = 8;
+            d.useDistance = 0;
+        }
     }
 
     public static void onMeleeHit(int attackerId, int victimId) {
@@ -106,6 +140,16 @@ public final class Detector {
         }
         if (samples == 0) return;
 
+        // closest the attacker could have been, to allow for lag
+        double reach = 100;
+        for (long t = hit.tick() - 6; t <= hit.tick(); t++) {
+            Sample s = a.at(t);
+            if (s == null) continue;
+            for (long u = t - 3; u <= t; u++) {
+                Sample target = v.at(u);
+                if (target != null) reach = Math.min(reach, distance(s.eye(), target.box()));
+            }
+        }
         // ---- KillAura ----
         double aura = 0;
         if (bestAngle > 60) aura += 1.0;                      // hit while looking away
@@ -165,30 +209,63 @@ public final class Detector {
         double trigger = firstTouch ? (regular(a) ? 1.0 : 0.7) : 0;
 
         int slot = a.hits % WINDOW;
+        // spears and similar weapons can reach further than 3 blocks, so very long hits are only logged
+        a.reach[slot] = reach > 3.15 && reach < 6 ? 1 : 0;
         a.aura[slot] = Math.min(1, aura);
         a.aim[slot] = Math.min(1, aim);
         a.trigger[slot] = trigger;
         a.hits++;
         a.lastHitTick = hit.tick();
         a.lastVictim = hit.victim();
+        if (a.hits >= MIN_HITS) {
+            check(hit.attacker(), a, "KillAura", a.aura, a.hits);
+            check(hit.attacker(), a, "AimAssist", a.aim, a.hits);
+            check(hit.attacker(), a, "TriggerBot", a.trigger, a.hits);
+            check(hit.attacker(), a, "Reach", a.reach, a.hits);
+        }
+    }
+
+    private static void check(UUID id, Data d, String name, double[] values, int count) {
+        if (Config.enabled(name)) Protocols.report(id, d.name, name, Math.round(100 * average(values, count)));
     }
 
     /** Lines shown above the name, from top to bottom. */
     public static List<Component> lines(UUID id) {
         Data d = PLAYERS.get(id);
-        if (d == null || d.hits == 0) return List.of();
-        if (d.hits < MIN_HITS) {
-            return List.of(Component.literal("... " + d.hits + "/" + MIN_HITS).withStyle(ChatFormatting.GRAY));
+        List<Component> lines = new ArrayList<>();
+        if (d == null) return lines;
+        boolean combat = Config.enabled("KillAura") || Config.enabled("AimAssist") || Config.enabled("TriggerBot")
+                || Config.enabled("Reach") || Config.enabled("Total");
+        if (combat && d.hits > 0 && d.hits < MIN_HITS) {
+            lines.add(Component.literal("... " + d.hits + "/" + MIN_HITS).withStyle(ChatFormatting.GRAY));
+        } else if (d.hits >= MIN_HITS) {
+            if (Config.enabled("Total")) lines.add(total(d));
+            if (Config.enabled("Reach")) lines.add(line("Reach", d.reach, d.hits));
+            if (Config.enabled("KillAura")) lines.add(line("KillAura", d.aura, d.hits));
+            if (Config.enabled("AimAssist")) lines.add(line("AimAssist", d.aim, d.hits));
+            if (Config.enabled("TriggerBot")) lines.add(line("TriggerBot", d.trigger, d.hits));
         }
-        return List.of(line("KillAura", d.aura, d.hits), line("AimAssist", d.aim, d.hits),
-                line("TriggerBot", d.trigger, d.hits));
+        if (Config.enabled("NoSlow") && d.noSlowChecks >= 3) lines.add(line("NoSlow", d.noSlow, d.noSlowChecks));
+        return lines;
+    }
+
+    private static double average(double[] values, int count) {
+        int n = Math.min(count, WINDOW);
+        double sum = 0;
+        for (int i = 0; i < n; i++) sum += values[i];
+        return n == 0 ? 0 : sum / n;
+    }
+
+    /** Combines all checks: one strong signal counts, several together count more. */
+    private static Component total(Data d) {
+        double clean = (1 - 0.9 * average(d.aura, d.hits)) * (1 - 0.7 * average(d.aim, d.hits))
+                * (1 - 0.35 * average(d.trigger, d.hits)) * (1 - 0.8 * average(d.reach, d.hits))
+                * (1 - 0.7 * average(d.noSlow, d.noSlowChecks));
+        return line("Total", new double[] {1 - clean}, 1);
     }
 
     private static Component line(String name, double[] values, int hits) {
-        int n = Math.min(hits, WINDOW);
-        double sum = 0;
-        for (int i = 0; i < n; i++) sum += values[i];
-        long percent = Math.round(100 * sum / n);
+        long percent = Math.round(100 * average(values, hits));
         ChatFormatting color = percent <= 25 ? ChatFormatting.GREEN
                 : percent <= 65 ? ChatFormatting.YELLOW : ChatFormatting.RED;
         return Component.literal(name + " " + percent + "%").withStyle(color);
@@ -231,6 +308,13 @@ public final class Detector {
                     ClipContext.Fluid.NONE, viewer)).getType() == HitResult.Type.MISS) return true;
         }
         return false;
+    }
+
+    private static double distance(Vec3 p, AABB box) {
+        double x = Math.max(0, Math.max(box.minX - p.x, p.x - box.maxX));
+        double y = Math.max(0, Math.max(box.minY - p.y, p.y - box.maxY));
+        double z = Math.max(0, Math.max(box.minZ - p.z, p.z - box.maxZ));
+        return Math.sqrt(x * x + y * y + z * z);
     }
 
     private static boolean onTarget(Sample s, Sample target) {

@@ -11,6 +11,8 @@ public final class PolygonysDetectClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        Config.load();
+        Protocols.load();
         ClientTickEvents.END_CLIENT_TICK.register(Detector::tick);
         LOGGER.info("Polygonys Detect loaded.");
     }
